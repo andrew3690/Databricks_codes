@@ -1,0 +1,127 @@
+# Referência do job `cert_orders` no estado final dos labs 4.1 e 4.2 (notebooks em notebooks/jobs).
+#
+# Monte o job pela INTERFACE (é o que a prova cobra) e use este arquivo para conferir.
+# Na página do job, "View as code" > YAML mostra algo bem parecido.
+# O formato é o de recurso de bundle (Lab 5.2); os caminhos são relativos a este arquivo.
+# Troque <PIPELINE_ID> pelo id do pipeline do Lab 3.5 (aparece na URL do pipeline).
+
+resources:
+  jobs:
+    cert_orders:
+      name: cert_orders
+      max_concurrent_runs: 1
+
+      parameters:
+        - name: seed
+          default: "100"
+        - name: frac          # Lab 6.1: rode uma vez com 0.005 (lote 10x maior)
+          default: "0.0005"
+
+      tasks:
+        # Lab 4.1 ---------------------------------------------------------------
+        - task_key: gerar_lote
+          notebook_task:
+            notebook_path: ../notebooks/jobs/gerar_lote.py
+            base_parameters:
+              seed: "{{job.parameters.seed}}"
+              frac: "{{job.parameters.frac}}"
+
+        - task_key: bronze
+          depends_on:
+            - task_key: gerar_lote
+          max_retries: 2                       # Lab 4.2, passo 1
+          min_retry_interval_millis: 60000     # 1 minuto
+          retry_on_timeout: false
+          notebook_task:
+            notebook_path: ../notebooks/jobs/bronze.py
+            base_parameters:
+              catalog: workspace
+              schema: cert
+              forcar_falha: "false"            # "true" para ver os retries
+
+        # Lab 4.2, passo 4: If/else com o task value publicado pela bronze -------
+        - task_key: tem_dados
+          depends_on:
+            - task_key: bronze
+          condition_task:
+            op: GREATER_THAN
+            left: "{{tasks.bronze.values.linhas}}"
+            right: "0"
+
+        - task_key: pipeline
+          depends_on:
+            - task_key: tem_dados
+              outcome: "true"
+          pipeline_task:
+            pipeline_id: <PIPELINE_ID>
+            full_refresh: false
+
+        - task_key: sem_dados
+          depends_on:
+            - task_key: tem_dados
+              outcome: "false"
+          notebook_task:
+            notebook_path: ../notebooks/jobs/sem_dados.py
+
+        - task_key: checagem
+          depends_on:
+            - task_key: pipeline
+          timeout_seconds: 30                  # Lab 4.2, passo 2 (depois aumente)
+          notebook_task:
+            notebook_path: ../notebooks/jobs/checagem.sql
+
+        # Lab 4.2, passo 5: só roda se algo falhar -----------------------------
+        - task_key: alerta
+          depends_on:
+            - task_key: gerar_lote
+            - task_key: bronze
+            - task_key: pipeline
+            - task_key: checagem
+          run_if: AT_LEAST_ONE_FAILED          # ALL_SUCCESS | ALL_DONE | NONE_FAILED | ...
+          notebook_task:
+            notebook_path: ../notebooks/jobs/alerta.py
+            base_parameters:
+              job_run_id: "{{job.run_id}}"
+
+        # Lab 4.2, passo 6: For each sobre os seeds -----------------------------
+        - task_key: lotes_extras
+          depends_on:
+            - task_key: gerar_lote
+          for_each_task:
+            inputs: "[10, 11, 12]"
+            concurrency: 3                     # Free Edition: no máximo 5 tasks ao mesmo tempo
+            task:
+              task_key: lotes_extras_iteracao
+              notebook_task:
+                notebook_path: ../notebooks/jobs/gerar_lote.py
+                base_parameters:
+                  seed: "{{input}}"
+                  frac: "0.0005"
+
+      # Lab 4.3: um job tem UM gatilho por vez. Descomente o que estiver testando.
+      #
+      # 1) Agendado (cron diário às 7h) — depois pause:
+      # schedule:
+      #   quartz_cron_expression: "0 0 7 * * ?"
+      #   timezone_id: America/Sao_Paulo
+      #   pause_status: PAUSED
+      #
+      # 2) Chegada de arquivo:
+      # trigger:
+      #   pause_status: UNPAUSED
+      #   file_arrival:
+      #     url: /Volumes/workspace/cert/landing/orders/
+
+# Lab 4.3, passo 3 — segundo job, disparado quando a silver do pipeline é atualizada:
+#
+#    cert_relatorio:
+#      name: cert_relatorio
+#      trigger:
+#        pause_status: UNPAUSED
+#        table_update:
+#          table_names:
+#            - workspace.cert.orders_silver_sdp
+#      tasks:
+#        - task_key: relatorio
+#          notebook_task:
+#            notebook_path: ../notebooks/jobs/relatorio.sql

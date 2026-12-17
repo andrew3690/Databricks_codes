@@ -1,1 +1,8 @@
 /DataDictionaryBuilder.py
+# Python / testes
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Estado local do bundle
+.databricks/
